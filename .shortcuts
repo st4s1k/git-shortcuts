@@ -1,27 +1,25 @@
-# Colors ($'...' syntax works in bash, zsh, ksh — escapes resolved at assignment)
-NC=$'\e[0m'
-WHITE=$'\e[97m'
-RED=$'\e[31m'
-GREEN=$'\e[32m'
-BROWN_ORANGE=$'\e[33m'
-BLUE=$'\e[34m'
-PURPLE=$'\e[35m'
-CYAN=$'\e[36m'
-LIGHT_GRAY=$'\e[37m'
-DARK_GRAY=$'\e[90m'
-LIGHT_RED=$'\e[91m'
-LIGHT_GREEN=$'\e[92m'
-LIGHT_YELLOW=$'\e[93m'
-LIGHT_BLUE=$'\e[94m'
-LIGHT_MAGENTA=$'\e[95m'
-LIGHT_CYAN=$'\e[96m'
+# Git shortcuts for bash, zsh and ksh, on macOS, Linux and Windows (Git Bash).
+#
+# Keep it portable:
+#   - macOS ships bash 3.2, so no bash 4+ features
+#   - ksh has no `local`: use `function name {` with `typeset`
+#   - this file is sourced, so its own variables start with _GS_
+#   - line endings must stay LF (see .gitattributes), CRLF breaks Git Bash
 
-# Project branch defaults (override in your project's shell profile or .env)
+# Colors ($'...' syntax works in bash, zsh, ksh — escapes resolved at assignment)
+_GS_NC=$'\e[0m'
+_GS_ERROR=$'\e[31m'
+_GS_CMD=$'\e[33m'
+_GS_HEADER=$'\e[35m'
+_GS_BRANCH=$'\e[36m'
+_GS_SEPARATOR="------------------------------------------------------------"
+
+# Project branches (override in your project's shell profile or .env).
+# PROJECT_MAIN_BRANCH has no default here: _git_main_branch finds it per repo.
 : "${PROJECT_DEV_BRANCH:=develop}"
-: "${PROJECT_MAIN_BRANCH:=master}"
 
 # Other aliases
-alias beep="printf '%s' '${CYAN}[press Ctrl+C to stop...]${NC}' && while true; do printf '\007' && sleep 1.2; done"
+alias beep="printf '%s' '${_GS_BRANCH}[press Ctrl+C to stop...]${_GS_NC}' && while true; do printf '\007' && sleep 1.2; done"
 alias mci="mvn clean install"
 alias mcist="mci -Dmaven.test.skip=true"
 
@@ -33,15 +31,15 @@ alias gbd='gb -d'
 alias gbD='gb -D'
 alias gbl='gb -l'
 alias gbu='gb -u'
-alias gbud='gbu origin/$PROJECT_DEV_BRANCH'
+alias gbud='gbu "origin/$PROJECT_DEV_BRANCH"'
 alias gc='gaa && git commit'
 alias gco='git checkout'
 alias gcob='gco -b'
-alias gcod='gco $PROJECT_DEV_BRANCH'
+alias gcod='gco "$PROJECT_DEV_BRANCH"'
 alias gf='git fetch'
 alias gfo='gf origin'
 alias gp='git push'
-alias gpf='gp -f'
+alias gpf='gp --force-with-lease'
 alias gpfu='gpf -u origin HEAD'
 alias gpu='gp -u origin HEAD'
 alias gpull='git pull'
@@ -50,160 +48,342 @@ alias grmc='grm --cached'
 alias grs='git reset'
 
 alias grsho='git_reset_hard_branch'
-alias grshd='grsho $PROJECT_DEV_BRANCH'
-alias grshm='grsho $PROJECT_MAIN_BRANCH'
+alias grshd='grsho "$PROJECT_DEV_BRANCH"'
+alias grshm='grsho "$(_git_main_branch)"'
 alias grso='grsho'
 alias grsd='grshd'
 alias grsm='grshm'
-alias drsho='grsho $PROJECT_DEV_BRANCH $PROJECT_DEV_BRANCH'
-alias mrsho='grsho $PROJECT_MAIN_BRANCH $PROJECT_MAIN_BRANCH'
+alias drsho='grsho "$PROJECT_DEV_BRANCH" "$PROJECT_DEV_BRANCH"'
+alias mrsho='grsho "$(_git_main_branch)" "$(_git_main_branch)"'
 alias drso='drsho'
 alias mrso='mrsho'
+alias grsundo='git_reset_undo'
 
 alias grsso='git_reset_soft_branch'
-alias grssd='grsso $PROJECT_DEV_BRANCH'
-alias grssm='grsso $PROJECT_MAIN_BRANCH'
-alias drsso='grsso $PROJECT_DEV_BRANCH $PROJECT_DEV_BRANCH'
-alias mrsso='grsso $PROJECT_MAIN_BRANCH $PROJECT_MAIN_BRANCH'
+alias grssd='grsso "$PROJECT_DEV_BRANCH"'
+alias grssm='grsso "$(_git_main_branch)"'
+alias drsso='grsso "$PROJECT_DEV_BRANCH" "$PROJECT_DEV_BRANCH"'
+alias mrsso='grsso "$(_git_main_branch)" "$(_git_main_branch)"'
 
 alias grss='grs --soft'
-alias grssh='grss HEAD^'
+alias grssh="grss 'HEAD^'"
 alias gsl='gstash list'
 alias gspop='gstash pop'
 alias gst='git status'
 alias gstash='git stash'
 
-HEADER_COLOR=$PURPLE
-ERROR_COLOR=$RED
-CMD_COLOR=$BROWN_ORANGE
-BRANCH_COLOR=$CYAN
-SEPARATOR="------------------------------------------------------------"
-
 # Helper: print a formatted error message
-_git_error() {
-    printf "%s\n" "${ERROR_COLOR}${SEPARATOR}"
-    printf "error: %s\n" "$1"
-    printf "%s\n" "${SEPARATOR}${NC}"
+function _git_error {
+    printf "%s\n" "${_GS_ERROR}${_GS_SEPARATOR}" >&2
+    printf "error: %s\n" "$1" >&2
+    printf "%s\n" "${_GS_SEPARATOR}${_GS_NC}" >&2
 }
 
 # Helper: check exit code and print error on failure
 # Usage: _git_validate $? "command description" || return 1
-_git_validate() {
+function _git_validate {
     if [[ $1 -ne 0 ]]; then
         _git_error "failed to execute: $2"
         return 1
     fi
 }
 
-# Helper: verify we're inside a git repository
-_git_require_repo() {
-    if ! git rev-parse --git-dir >/dev/null 2>&1; then
-        _git_error "not a git repository"
+# Helper: verify we're inside a git working tree
+function _git_require_repo {
+    if [[ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" != "true" ]]; then
+        _git_error "not inside a git working tree"
         return 1
     fi
 }
 
-git_reset_branch() {
-    _git_require_repo || return 1
+# Helper: ask before going on. Only y/yes continues; Enter, Ctrl+D and the rest cancel.
+function _git_confirm {
+    typeset answer=""
+    printf "%s" "${_GS_HEADER}$1 [y/N] ${_GS_NC}"
+    read -r answer || printf "\n"
+    case "$answer" in
+        y | Y | yes | YES | Yes) return 0 ;;
+    esac
+    return 1
+}
 
-    local check_user_input=true
-    local source="" target="" remote_branch=""
-    local upstream current_branch remote
-    local reset_mode="" _a1="" _a2="" _a3=""
-    local _argc=0
+# Helper: print a title and a list, or nothing when the list is empty
+function _git_show_list {
+    if [[ -n "$2" ]]; then
+        printf "%s\n" "${_GS_ERROR}$1${_GS_NC}"
+        printf "%s\n" "$2"
+        printf "%s\n" "$_GS_SEPARATOR"
+    fi
+}
+
+# Helper: list the files in a backup commit, "?" marks the untracked ones
+function _git_list_backup {
+    if [[ -z "$1" ]]; then
+        return 0
+    fi
+    git diff-tree -r --name-status "${1}^1" "$1"
+    if git rev-parse -q --verify "${1}^3" >/dev/null; then
+        git ls-tree -r --full-tree --name-only "${1}^3" | sed $'s/^/?\t/'
+    fi
+}
+
+# Helper: say where the backup is, for when it can't be put back automatically
+# Usage: _git_show_backup <old commit or -> <work commit or ->
+function _git_show_backup {
+    if [[ "$1" != "-" ]]; then
+        printf "%s\n" "old commits are safe, to get them: git branch my-backup $1"
+    fi
+    if [[ "$2" != "-" ]]; then
+        printf "%s\n" "uncommitted work is safe, to get it: git stash apply --index $2"
+    fi
+}
+
+# Helper: print the main branch name: $PROJECT_MAIN_BRANCH, else the default
+# branch of origin, else whichever of main/master exists on origin
+function _git_main_branch {
+    typeset name="${PROJECT_MAIN_BRANCH:-}"
+    if [[ -z "$name" ]]; then
+        name=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)
+        name="${name#origin/}"
+    fi
+    if [[ -z "$name" ]]; then
+        name=main
+        if ! git rev-parse -q --verify refs/remotes/origin/main >/dev/null 2>&1 &&
+            git rev-parse -q --verify refs/remotes/origin/master >/dev/null 2>&1; then
+            name=master
+        fi
+    fi
+    printf "%s\n" "$name"
+}
+
+# Helper: move all uncommitted work, untracked files included, into a backup commit
+# and print its hash (nothing if there was no work). The user's stash list stays as it was.
+function _git_backup_work {
+    typeset before="" after=""
+    before=$(git rev-parse -q --verify refs/stash)
+    git stash push -q --include-untracked -m "git-shortcuts backup" >&2 || return 1
+    after=$(git rev-parse -q --verify refs/stash)
+    # Same stash on top means nothing was saved: that one is the user's, leave it alone
+    if [[ "$before" != "$after" ]]; then
+        # The ref keeps the last backup; git cleans up the older ones by itself
+        git update-ref refs/git-shortcuts/backup "$after" && git stash drop -q >&2
+        printf "%s\n" "$after"
+    fi
+}
+
+# Usage: git_reset_branch --hard|--soft [-y]                     reset to the upstream
+#        git_reset_branch --hard|--soft <source> [-y]            reset to <remote>/<source>
+#        git_reset_branch --hard|--soft <target> <source> [-y]   checkout <target> first
+function git_reset_branch {
+    typeset ask=true argc=0 mode="" arg2="" arg3=""
+    typeset target="" source="" branch="" remote="" reset_to=""
+    typeset start="" old="" new="" work="" changed=false
 
     # Parse arguments: extract -y flag, collect the rest (no arrays — portable)
     while [[ $# -gt 0 ]]; do
         if [[ "$1" == "-y" ]]; then
-            check_user_input=false
+            ask=false
+        elif [[ -z "$1" ]]; then
+            _git_error "empty branch name (is PROJECT_DEV_BRANCH set?)"
+            return 1
         else
-            _argc=$((_argc + 1))
-            case $_argc in
-                1) _a1="$1" ;;
-                2) _a2="$1" ;;
-                3) _a3="$1" ;;
+            argc=$((argc + 1))
+            case $argc in
+                1) mode="$1" ;;
+                2) arg2="$1" ;;
+                3) arg3="$1" ;;
             esac
         fi
         shift
     done
 
-    reset_mode="$_a1"
-
-    case $_argc in
-    1)
-        # git_reset_branch --hard
-        remote_branch="@{upstream}"
-        ;;
-    2)
-        # git_reset_branch --hard <source>
-        source="$_a2"
-        ;;
-    3)
-        # git_reset_branch --hard <target> <source>
-        target="$_a2"
-        source="$_a3"
-        printf "%s\n" "${CMD_COLOR}git checkout ${BRANCH_COLOR}${target}${NC}"
-        git checkout "$target"
-        _git_validate $? "git checkout $target" || return 1
-        printf "%s\n" "$SEPARATOR"
-        ;;
-    *)
-        _git_error "bad number of arguments: $_argc"
-        return 1
-        ;;
+    case $argc in
+        1) ;;
+        2) source="$arg2" ;;
+        3)
+            target="$arg2"
+            source="$arg3"
+            ;;
+        *)
+            _git_error "bad number of arguments: $argc"
+            return 1
+            ;;
     esac
 
-    upstream=$(git rev-parse --symbolic-full-name --abbrev-ref "@{upstream}" 2>/dev/null)
-    current_branch=$(git symbolic-ref -q --short HEAD)
-    remote="${upstream%"$current_branch"}"
-    remote="${remote%/}"
-    remote_branch="${remote_branch:-${remote}/${source}}"
-    remote_branch="${remote_branch#/}"
+    _git_require_repo || return 1
 
-    if [[ -z "$remote" ]]; then
-        _git_error "missing remote (no upstream set for current branch)"
+    branch="${target:-$(git symbolic-ref -q --short HEAD)}"
+    if [[ -z "$branch" ]]; then
+        _git_error "not on a branch (detached HEAD)"
         return 1
     fi
 
-    printf "%s\n" "${CMD_COLOR}git fetch ${BRANCH_COLOR}${remote}${NC}"
-    git fetch "$remote"
-    _git_validate $? "git fetch $remote" || return 1
-    printf "%s\n" "$SEPARATOR"
-
-    printf "%s\n" "${CMD_COLOR}will reset local: ${BRANCH_COLOR}${current_branch}${NC}"
-    printf "%s\n" "${CMD_COLOR}to remote: ${BRANCH_COLOR}${remote_branch}${NC}"
-    printf "%s\n" "$SEPARATOR"
-
-    if $check_user_input; then
-        printf "%s\n" "${HEADER_COLOR}[press Enter to continue, or Ctrl+C to cancel]${NC}"
-        printf "%s\n" "$SEPARATOR"
-        read _discard
+    remote=$(git config "branch.${branch}.remote")
+    if [[ -z "$source" ]]; then
+        reset_to=$(git rev-parse --abbrev-ref "${branch}@{upstream}" 2>/dev/null)
+        if [[ -z "$reset_to" ]]; then
+            _git_error "no upstream set for branch: $branch"
+            return 1
+        fi
+    else
+        # No remote set for this branch, or it's not a named one: use origin
+        if ! git config "remote.${remote}.url" >/dev/null 2>&1; then
+            remote=origin
+        fi
+        reset_to="${remote}/${source}"
     fi
 
-    printf "%s\n" "${CMD_COLOR}git reset ${reset_mode} ${BRANCH_COLOR}${remote_branch}${NC}"
-    git reset "$reset_mode" "$remote_branch"
-    _git_validate $? "git reset $reset_mode $remote_branch" || return 1
-    printf "%s\n" "$SEPARATOR"
+    printf "%s\n" "${_GS_CMD}git fetch ${_GS_BRANCH}${remote}${_GS_NC}"
+    git fetch "$remote"
+    _git_validate $? "git fetch $remote" || return 1
+    printf "%s\n" "$_GS_SEPARATOR"
+
+    if ! git rev-parse -q --verify "${reset_to}^{commit}" >/dev/null 2>&1; then
+        _git_error "no such branch: $reset_to"
+        return 1
+    fi
+    if [[ -n "$target" ]] &&
+        ! git rev-parse -q --verify "refs/heads/${target}" >/dev/null 2>&1 &&
+        ! git rev-parse -q --verify "refs/remotes/${remote}/${target}" >/dev/null 2>&1; then
+        _git_error "no such branch: $target"
+        return 1
+    fi
+    if [[ "$mode" == "--hard" && -n "$(git diff --name-only --diff-filter=U)" ]]; then
+        _git_error "unresolved conflicts can't be backed up, finish or abort them first (git merge --abort)"
+        return 1
+    fi
+
+    printf "%s\n" "${_GS_CMD}will reset local: ${_GS_BRANCH}${branch}${_GS_NC}"
+    printf "%s\n" "${_GS_CMD}to remote: ${_GS_BRANCH}${reset_to}${_GS_NC}"
+    printf "%s\n" "$_GS_SEPARATOR"
+
+    # With -y this is shown after the reset instead, as what was saved
+    if [[ "$mode" == "--hard" && "$ask" == true ]]; then
+        _git_show_list "commits that will be dropped (a backup is kept):" \
+            "$(git log --oneline "${reset_to}..refs/heads/${branch}" 2>/dev/null)"
+        _git_show_list "uncommitted changes and untracked files that will be removed (a backup is kept):" \
+            "$(git status --short --untracked-files=normal)"
+    fi
+
+    if [[ "$ask" == true ]]; then
+        if ! _git_confirm "continue?"; then
+            printf "%s\n" "cancelled, nothing was reset"
+            return 1
+        fi
+        printf "%s\n" "$_GS_SEPARATOR"
+    fi
+
+    if [[ "$mode" == "--hard" ]]; then
+        start=$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)
+        old=$(git rev-parse -q --verify "refs/heads/${branch}")
+        new=$(git rev-parse "${reset_to}^{commit}")
+        work=$(_git_backup_work)
+        _git_validate $? "git stash push --include-untracked" || return 1
+        # Nothing changes: keep the undo of the previous reset
+        if [[ "$old" != "$new" || "$start" != "$branch" || -n "$work" ]]; then
+            changed=true
+            printf "%s\n" "$branch ${old:--} $new $start ${work:--}" \
+                >"$(git rev-parse --git-path git-shortcuts-undo)"
+        fi
+    fi
+
+    if [[ -n "$target" ]]; then
+        printf "%s\n" "${_GS_CMD}git checkout ${_GS_BRANCH}${target}${_GS_NC}"
+        if ! git checkout "$target" --; then
+            if [[ -n "$work" ]]; then
+                git stash apply -q --index "$work" || _git_show_backup "-" "$work"
+            fi
+            _git_error "failed to execute: git checkout $target"
+            return 1
+        fi
+        printf "%s\n" "$_GS_SEPARATOR"
+    fi
+
+    printf "%s\n" "${_GS_CMD}git reset ${mode} ${_GS_BRANCH}${reset_to}${_GS_NC}"
+    if ! git reset "$mode" "$reset_to"; then
+        _git_show_backup "-" "${work:--}"
+        _git_error "failed to execute: git reset $mode $reset_to"
+        return 1
+    fi
+    printf "%s\n" "$_GS_SEPARATOR"
+
+    if [[ "$mode" != "--hard" ]]; then
+        return 0
+    fi
+    if [[ "$changed" != true ]]; then
+        printf "%s\n" "${_GS_HEADER}nothing was removed, nothing to undo${_GS_NC}"
+        return 0
+    fi
+    if [[ "$ask" != true ]]; then
+        _git_show_list "commits dropped from ${branch}, backup saved:" \
+            "$(git log --oneline "${new}..${old}")"
+        _git_show_list "uncommitted changes and untracked files removed, backup saved:" \
+            "$(_git_list_backup "$work")"
+    fi
+    printf "%s\n" "${_GS_HEADER}to undo: grsundo${_GS_NC}"
 }
 
-git_reset_hard_branch() {
-    printf "%s\n" "$SEPARATOR"
-    printf "%s\n" "${HEADER_COLOR}[Git Reset Hard Branch]${NC}"
-    printf "%s\n" "$SEPARATOR"
+function git_reset_hard_branch {
+    printf "%s\n" "$_GS_SEPARATOR"
+    printf "%s\n" "${_GS_HEADER}[Git Reset Hard Branch]${_GS_NC}"
+    printf "%s\n" "$_GS_SEPARATOR"
 
     git_reset_branch --hard "$@" || return 1
-
-    printf "%s\n" "${HEADER_COLOR}[cleanup the untracked files]${NC}"
-    printf "%s\n" "${CMD_COLOR}git clean -df${NC}"
-    git clean -df
-    _git_validate $? "git clean -df" || return 1
-    printf "%s\n" "$SEPARATOR"
 }
 
-git_reset_soft_branch() {
-    printf "%s\n" "$SEPARATOR"
-    printf "%s\n" "${HEADER_COLOR}[Git Reset Soft Branch]${NC}"
-    printf "%s\n" "$SEPARATOR"
+# Undo the last hard reset: the branch, its commits and the uncommitted work.
+# Refuses when that would overwrite anything done since.
+function git_reset_undo {
+    typeset file="" branch="" old="" new="" start="" work="" reason=""
+
+    _git_require_repo || return 1
+
+    file=$(git rev-parse --git-path git-shortcuts-undo)
+    if [[ ! -f "$file" ]]; then
+        _git_error "no hard reset to undo"
+        return 1
+    fi
+    read -r branch old new start work <"$file"
+
+    if [[ "$(git symbolic-ref -q --short HEAD)" != "$branch" ]]; then
+        reason="switch to $branch first"
+    elif [[ "$(git rev-parse HEAD)" != "$new" ]]; then
+        reason="$branch has changed since the reset"
+    elif [[ -n "$(git status --short --untracked-files=no)" ]]; then
+        reason="commit or stash your new changes first"
+    fi
+    if [[ -n "$reason" ]]; then
+        _git_error "can't undo: $reason"
+        _git_show_backup "$old" "$work"
+        return 1
+    fi
+
+    # --keep, unlike --hard, stops instead of overwriting files
+    if [[ "$old" != "-" ]] && ! git reset -q --keep "$old"; then
+        _git_error "failed to execute: git reset --keep $old"
+        _git_show_backup "$old" "$work"
+        return 1
+    fi
+    if [[ "$start" != "$branch" ]] && ! git checkout -q "$start" --; then
+        _git_error "failed to execute: git checkout $start"
+        _git_show_backup "-" "$work"
+        return 1
+    fi
+    if [[ "$work" != "-" ]] && ! git stash apply -q --index "$work"; then
+        _git_error "failed to put back the uncommitted work"
+        _git_show_backup "-" "$work"
+        return 1
+    fi
+
+    command rm -f "$file"
+    printf "%s\n" "${_GS_HEADER}undone, you are back on ${_GS_BRANCH}${start}${_GS_NC}"
+    git status --short
+}
+
+function git_reset_soft_branch {
+    printf "%s\n" "$_GS_SEPARATOR"
+    printf "%s\n" "${_GS_HEADER}[Git Reset Soft Branch]${_GS_NC}"
+    printf "%s\n" "$_GS_SEPARATOR"
 
     git_reset_branch --soft "$@" || return 1
 }
