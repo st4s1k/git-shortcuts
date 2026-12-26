@@ -1,2 +1,3 @@
 # Windows clones turn LF into CRLF by default, and Git Bash can't source CRLF files
 * text=auto eol=lf
+.shortcuts linguist-language=Shell
